@@ -119,7 +119,7 @@ for t in SIDE_REMAINING:
                  game_steps(q), "Not added yet.", "Not added yet.", q])
 SIDE_LEFT = [t for t in SIDE_REMAINING if not QTITLE.get(ALIAS.get(_norm(t), _norm(t)))]
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 PKG_NAME = "Time Stranger Field Guide"
 PKG_FILE = "TimeStrangerFieldGuide"     # public file: <TITLEID>-<PKG_FILE>-<X.Y.Z>.dsmod.zip
 MIN_RUNTIME = 19   # manifest over 1 MiB needs runtime 19 discovery (Eden Duo 1.2.0+)
@@ -1034,6 +1034,7 @@ def dex_group(k):
             DGPIC[(k, i)] = num
         if num in DLC:
             derive({"name": f"dgd{k}.{i}", "terms": [["@flag:tc.a", 0]], "add": 1})
+            derive({"name": f"dgx{k}.{i}", "terms": [[dlc_missing(num), 1]]})
             if num in DLC_TEXT:
                 derive({"name": f"dgm{k}.{i}", "terms": [[dlc_missing(num), 1]]})
     table(f"dgn{k}", n, names)
@@ -1050,19 +1051,22 @@ def dex_group(k):
         if a in ATTRICON:
             w.append(rw({"type": "image", "rect": [166, y + 70, 34, 34], "src": f"file:gi/attr_{ATTRICON[a]}.png",
                          "need_bind": f"dga{k}{a}.{{i}}"}))
+    if any(r[0] in DLC for r in rows):   # a DLC portrait the companion cannot read: our own stand-in
+        w.append(rw({"type": "image", "rect": [34, y + 6, 112, 112], "src": "file:ui/boss_unknown.png",
+                     "need_bind": f"dgx{k}.{{i}}"}))
     if PUBLIC or k < NRANK:
         w.append(rw({"type": "image", "rect": [34, y + 6, 112, 112], "src": f"file:dg{k}/{{i}}.png"}))
     else:   # find lists reuse the dex pictures: the row's own index picks its file
         w.append(rw({"type": "image", "rect": [34, y + 6, 112, 112], "bind": "ci.{i}",
                      "src_names": [f"file:img/{r[0]}.png" if r[0] in HASPIC else "" for r in rows]}))
     w.append(rw({"type": "value", "rect": [166, y + 14, 0, 0], "bind": "ci.{i}", "table": f"dgn{k}", "text_scale": 5,
-                 "color": INK}))
+                 "color": INK, "_wrap": [730, 1, 30], "fit_text": True, "text_min_scale": 3}))
     w.append(rw({"type": "value", "rect": [212, y + 76, 0, 0], "bind": "ci.{i}", "table": f"dgi{k}",
                  "text_scale": T_SMALL, "color": MUTE}))
     if any(r[0] in DLC for r in rows):
         # DLC rows: a tag, and our own placeholder where the name stays blank without the pack's files
-        w.append(rw(rect([800, y + 44, 96, 40], ACC, f"dgd{k}.{{i}}")))
-        w.append(rw(label(848, y + 54, "DLC", T_SMALL, DARK, gate=f"dgd{k}.{{i}}", align="center")))
+        w.append(rw(rect([34, y + 88, 64, 30], ACC, f"dgd{k}.{{i}}")))
+        w.append(rw(label(66, y + 93, "DLC", 2, DARK, gate=f"dgd{k}.{{i}}", align="center")))
         if any(r[0] in DLC_TEXT for r in rows):
             w.append(rw(label(166, y + 14, "DLC Digimon", 5, MUTE, gate=f"dgm{k}.{{i}}")))
     w.append(rw(rect([916, y + 44, 192, 40], WARN, f"dgr{k}.{{i}}")))
@@ -1123,6 +1127,8 @@ def dex_detail():
             w.append({"type": "image", "rect": [36, 232, 52, 52], "src": f"file:gi/attr_{ATTRICON[a]}.png", "need_bind": f"dxa{a}"})
     w.append(tval(40, 140, "dx.num", table("dxname7", DXN, {n: ROWS[n][1] for n in nums if len(ROWS[n][1]) <= 16}), 7, INK))
     w.append(tval(40, 150, "dx.num", table("dxname5", DXN, {n: ROWS[n][1] for n in nums if len(ROWS[n][1]) > 16}), 5, INK))
+    for _w in w[-2:]:
+        _w.update({"_wrap": [670, 1, 40], "fit_text": True, "text_min_scale": 3})
     w += ttext(100, 244, "dx.num", "dxinfo", DXN, {n: f"#{n}   {ATTR[ROWS[n][2]]}   {ROWS[n][3]}" for n in nums}, 700, 4, ACC, 2, 40)
     # portrait: the whole picture as a circle, its ring just outside (DX_PIC wide, centred on DX_CX, DX_CY)
     rs = DX_RING_SIZE
@@ -1143,6 +1149,8 @@ def dex_detail():
     for n in packs:
         derive({"name": f"dxmiss{n}", "all_nonzero": [f"dxs{n}", dlc_missing(n)]})
     derive({"name": "dx.dlcmiss", "any_nonzero": [f"dxmiss{n}" for n in packs]})
+    w.append({"type": "image", "rect": [DX_CX - DX_PIC // 2, DX_CY - DX_PIC // 2, DX_PIC, DX_PIC],
+              "src": "file:ui/boss_unknown.png", "need_bind": "dx.dlcmiss"})
     w.append(label(40, 486, "Not found in the game files the companion can read, so its picture (and name) "
                             "may be missing.", 2, MUTE, gate="dx.dlcmiss"))
     w.append(label(40, 520, "HOW TO GET", T_SMALL, MUTE))

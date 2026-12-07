@@ -295,7 +295,7 @@ def textify(man, text_json):
                     bind = w["bind"]
                     lab = {"type": "label", "rect": list(w["rect"]), "text_scale": w.get("text_scale", 3),
                            "color": w.get("color", "#FFE6ECF2")}
-                    for k in ("align", "need_bind") + PLACE:
+                    for k in ("align", "need_bind", "fit_text", "text_min_scale") + PLACE:
                         if k in w:
                             lab[k] = w[k]
                     if wrap:
