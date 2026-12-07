@@ -119,7 +119,7 @@ for t in SIDE_REMAINING:
                  game_steps(q), "Not added yet.", "Not added yet.", q])
 SIDE_LEFT = [t for t in SIDE_REMAINING if not QTITLE.get(ALIAS.get(_norm(t), _norm(t)))]
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PKG_NAME = "Time Stranger Field Guide"
 PKG_FILE = "TimeStrangerFieldGuide"     # public file: <TITLEID>-<PKG_FILE>-<X.Y.Z>.dsmod.zip
 MIN_RUNTIME = 19   # manifest over 1 MiB needs runtime 19 discovery (Eden Duo 1.2.0+)
