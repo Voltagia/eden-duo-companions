@@ -119,7 +119,7 @@ for t in SIDE_REMAINING:
                  game_steps(q), "Not added yet.", "Not added yet.", q])
 SIDE_LEFT = [t for t in SIDE_REMAINING if not QTITLE.get(ALIAS.get(_norm(t), _norm(t)))]
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 PKG_NAME = "Time Stranger Field Guide"
 PKG_FILE = "TimeStrangerFieldGuide"     # public file: <TITLEID>-<PKG_FILE>-<X.Y.Z>.dsmod.zip
 MIN_RUNTIME = 19   # manifest over 1 MiB needs runtime 19 discovery (Eden Duo 1.2.0+)
@@ -882,6 +882,8 @@ def party_strip(x0, y0, pw, ph):
         CI_MAX[0] = max(CI_MAX[0], smax)
         w.append({"type": "value", "rect": [cx + cw // 2, tops + 132, 0, 0], "bind": "ci.{i}", "table": "pnm",
                   "text_scale": T_SMALL, "color": nm, "align": "center", "need_bind": used,
+                  # long names shrink to the card's width, then take a second line (the level sits below)
+                  "_wrap": [cw - 16, 2, 20], "fit_text": True, "text_min_scale": 2,
                   "hide_bind": f"ps{i}", "keep_min": "{i}", "keep_max": "{i}",
                   "repeat": smax, "repeat_dx": 0, "repeat_dy": 0})
         if SHOW_LEVEL:
