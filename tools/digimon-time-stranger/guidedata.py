@@ -73,7 +73,7 @@ def decode(o, s):
 def game_strings():
     """hash -> cleaned game string, for every string the matcher can reference."""
     import public_text
-    d = public_text.dictionary(text_json())
+    d = public_text.dictionary(text_json(), dlc="all")   # the DLC rows' tokens name pack strings
     return {public_text.fnv(c): c for c in d.values()}
 
 
@@ -82,7 +82,8 @@ def fill(s, table):
         g = table.get(int(m.group(1), 16))
         if g is None:
             raise SystemExit("guidedata: a game string is missing from text122.json. Dump it from game update "
-                             "1.2.2 with tools/dump_text.py.")
+                             "1.2.2 (app_text01) and the DLC text of add-ons 1, 2 and 3 "
+                             "(addcont_NN_text01) with tools/dump_text.py.")
         mode = m.group(2)
         return (g if mode == "g" else g.lower() if mode == "l" else g.upper() if mode == "u"
                 else g[:1].upper() + g[1:] if mode == "c" else g[:1].lower() + g[1:])

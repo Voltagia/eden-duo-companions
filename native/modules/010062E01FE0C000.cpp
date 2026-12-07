@@ -16,6 +16,11 @@
 //   names starting with "ui_" are served), plus "module:dsts:itemicon_<item id>".
 //   The archive is MDB1 (LZ4-block compressed members); pictures are DDS (BC7, BC1 or BC3), stored
 //   upside down.
+// - DLC Digimon: each add-on's own archives, addcont_<NN>.nx64.mvgl (pictures) and
+//   addcont_<NN>_text01.nx64.mvgl (names, profiles), are indexed too. They are read through
+//   "aoc<N>:" when the host has one source per add-on, else through "aoc:" (on current hosts only the
+//   installed add-on with the lowest id). dsts.aoc<N> = 1 tells the pages which add-ons were read and
+//   dsts.aoc how many.
 // - Font: the game's menu font (010062E01FE0C000_font.inc) through the font extension.
 // Written without the C++ library (no STL, no exceptions; malloc/free only), so nothing can throw
 // across the C ABI.
@@ -52,17 +57,23 @@ u64 Hash(const char* s, size_t n) {
 }
 
 // ---------------------------------------------------------------- archive index
-struct Entry { u64 hash; u64 offset; u32 full; u32 comp; };
+// Pictures can come from more than one archive: the game's app_0.nx64.mvgl and the add-ons' own
+// addcont_<NN>.nx64.mvgl (DLC Digimon). An entry remembers which archive holds it.
+struct Entry { u64 hash; u64 offset; u32 full; u32 comp; u32 arc; };
+struct Archive { char path[48]; u64 data_start; };
+
+const u32 kMaxArc = 24;
+const int kMaxAoc = 20;   // add-on indexes probed: 1 .. kMaxAoc
 
 struct Module {
-    char path[64];
-    bool found;
-    u64 data_start;
+    Archive arcs[kMaxArc];
+    u32 narc;
     Entry* table;   // open-addressed hash table of "images/" members, keyed by bare name
     u32 cap;
     u32 count;
-    int status;     // 0 not tried, 1 ready, -1 no archive, -2 bad archive
+    int status;     // 0 not tried, 1 ready, -1 no archive, -2 bad archive (the game's app_0)
     bool published;
+    char aoc[kMaxAoc + 1][16];   // per add-on index: the source prefix its files were read through, "" = none
     struct Text* text;
     const EdenDsmodHostApi* host;   // kept for decode_font, which is not handed one
     struct FontState* font;
@@ -73,14 +84,28 @@ size_t ReadAt(const EdenDsmodHostApi* host, const char* path, u64 off, void* out
     return host->read_romfs(host->userdata, path, off, out, n);
 }
 
-void Insert(Module* m, u64 h, u64 off, u32 full, u32 comp) {
-    u32 i = u32(h) & (m->cap - 1);
-    while (m->table[i].hash) {
-        if (m->table[i].hash == h) return;
-        i = (i + 1) & (m->cap - 1);
+void Insert(Entry* table, u32 cap, const Entry& e, u32* count) {
+    u32 i = u32(e.hash) & (cap - 1);
+    while (table[i].hash) {
+        if (table[i].hash == e.hash) return;   // the first archive holding a name wins
+        i = (i + 1) & (cap - 1);
     }
-    m->table[i] = Entry{h, off, full, comp};
-    ++m->count;
+    table[i] = e;
+    ++*count;
+}
+
+// Room for one more entry at a load factor of at most 1/2 (the table doubles when needed).
+bool Reserve(Module* m) {
+    if (m->table && (m->count + 1) * 2 <= m->cap) return true;
+    u32 cap = m->cap ? m->cap * 2 : 4096;
+    Entry* t = (Entry*)calloc(cap, sizeof(Entry));
+    if (!t) return false;
+    u32 count = 0;
+    for (u32 i = 0; i < m->cap; ++i)
+        if (m->table[i].hash) Insert(t, cap, m->table[i], &count);
+    free(m->table);
+    m->table = t; m->cap = cap; m->count = count;
+    return true;
 }
 
 const Entry* Find(const Module* m, u64 h) {
@@ -93,61 +118,88 @@ const Entry* Find(const Module* m, u64 h) {
     return nullptr;
 }
 
-void BuildIndex(Module* m, const EdenDsmodHostApi* host) {
-    static const char* const kPaths[] = {"app_0.nx64.mvgl", "/app_0.nx64.mvgl", "romfs:/app_0.nx64.mvgl"};
-    m->status = -1;
-    for (const char* p : kPaths) {
-        if (ReadAt(host, p, 0, nullptr, 0) > 0x20) {
-            size_t n = StrLen(p);
-            memcpy(m->path, p, n + 1);
-            m->found = true;
-            break;
-        }
-    }
-    if (!m->found) return;
-    m->status = -2;
+// Indexes the "images/" members of one MDB1 archive. Returns 1 when read, -2 when it is not a valid archive.
+int IndexArchive(Module* m, const EdenDsmodHostApi* host, const char* path) {
+    if (m->narc >= kMaxArc) return -2;
     u8 hdr[0x20];
-    if (ReadAt(host, m->path, 0, hdr, 0x20) != 0x20) return;
-    if (!(hdr[0] == 'M' && hdr[1] == 'D' && hdr[2] == 'B' && hdr[3] == '1')) return;
+    if (ReadAt(host, path, 0, hdr, 0x20) != 0x20) return -2;
+    if (!(hdr[0] == 'M' && hdr[1] == 'D' && hdr[2] == 'B' && hdr[3] == '1')) return -2;
     u32 fc = Le32(hdr + 4), nc = Le32(hdr + 8), dc = Le32(hdr + 12);
-    m->data_start = Le64(hdr + 16);
-    if (fc == 0 || fc > 4000000 || nc > 4000000 || dc > 4000000) return;
+    if (fc == 0 || fc > 4000000 || nc > 4000000 || dc > 4000000) return -2;
+    u32 arc = m->narc;
+    Archive& a = m->arcs[arc];
+    size_t pl = StrLen(path);
+    if (pl >= sizeof(a.path)) return -2;
+    memcpy(a.path, path, pl + 1);
+    a.data_start = Le64(hdr + 16);
     u64 tree_at = 0x20, names_at = tree_at + u64(fc) * 16, data_at = names_at + u64(nc) * 0x80;
     size_t tree_n = size_t(fc) * 16, names_n = size_t(nc) * 0x80, data_n = size_t(dc) * 16;
     u8* tree = (u8*)malloc(tree_n);
     u8* names = (u8*)malloc(names_n);
     u8* data = (u8*)malloc(data_n);
-    bool ok = tree && names && data && ReadAt(host, m->path, tree_at, tree, tree_n) == tree_n &&
-              ReadAt(host, m->path, data_at, data, data_n) == data_n;
+    bool ok = tree && names && data && ReadAt(host, path, tree_at, tree, tree_n) == tree_n &&
+              ReadAt(host, path, data_at, data, data_n) == data_n;
     // names can be large; read in chunks below the 64 MiB host limit
     for (size_t done = 0; ok && done < names_n;) {
         size_t step = names_n - done > (32u << 20) ? (32u << 20) : names_n - done;
-        ok = ReadAt(host, m->path, names_at + done, names + done, step) == step;
+        ok = ReadAt(host, path, names_at + done, names + done, step) == step;
         done += step;
     }
-    if (ok) {
-        m->cap = 1;
-        while (m->cap < 4096 || m->cap < fc / 8) m->cap <<= 1;
-        m->table = (Entry*)calloc(m->cap, sizeof(Entry));
-        ok = m->table != nullptr;
-    }
-    if (ok) {
-        for (u32 i = 1; i < fc && i < nc; ++i) {
-            u32 did = Le32(tree + size_t(i) * 16 + 4);
-            if (did >= dc) continue;
-            const char* ext = (const char*)names + size_t(i) * 0x80;
-            if (!(ext[0] == 'i' && ext[1] == 'm' && ext[2] == 'g')) continue;
-            const char* nm = ext + 4;
-            size_t len = 0;
-            while (len < 0x7C && nm[len]) ++len;
-            if (len < 8 || !(StartsWith(nm, "images\\") || StartsWith(nm, "images/"))) continue;
-            const u8* d = data + size_t(did) * 16;
-            if (m->count * 2 >= m->cap) break;
-            Insert(m, Hash(nm + 7, len - 7), Le64(d), Le32(d + 8), Le32(d + 12));
-        }
-        m->status = 1;
+    for (u32 i = 1; ok && i < fc && i < nc; ++i) {
+        u32 did = Le32(tree + size_t(i) * 16 + 4);
+        if (did >= dc) continue;
+        const char* ext = (const char*)names + size_t(i) * 0x80;
+        if (!(ext[0] == 'i' && ext[1] == 'm' && ext[2] == 'g')) continue;
+        const char* nm = ext + 4;
+        size_t len = 0;
+        while (len < 0x7C && nm[len]) ++len;
+        if (len < 8 || !(StartsWith(nm, "images\\") || StartsWith(nm, "images/"))) continue;
+        const u8* d = data + size_t(did) * 16;
+        if (!Reserve(m)) { ok = false; break; }
+        Insert(m->table, m->cap, Entry{Hash(nm + 7, len - 7), Le64(d), Le32(d + 8), Le32(d + 12), arc}, &m->count);
     }
     free(tree); free(names); free(data);
+    if (!ok) return -2;
+    ++m->narc;
+    return 1;
+}
+
+// "<prefix>addcont_<NN><rest>" into out (NN = the add-on index, two digits).
+void AocPath(char* out, size_t cap, const char* prefix, int index, const char* rest) {
+    size_t a = StrLen(prefix), b = StrLen(rest);
+    if (a + 11 + b >= cap) { out[0] = 0; return; }
+    memcpy(out, prefix, a);
+    memcpy(out + a, "addcont_", 8);
+    out[a + 8] = char('0' + index / 10 % 10);
+    out[a + 9] = char('0' + index % 10);
+    memcpy(out + a + 10, rest, b + 1);
+}
+
+void BuildIndex(Module* m, const EdenDsmodHostApi* host) {
+    static const char* const kPaths[] = {"app_0.nx64.mvgl", "/app_0.nx64.mvgl", "romfs:/app_0.nx64.mvgl"};
+    m->status = -1;
+    for (const char* p : kPaths) {
+        if (ReadAt(host, p, 0, nullptr, 0) > 0x20) { m->status = IndexArchive(m, host, p); break; }
+    }
+    // The add-ons' own archives (DLC Digimon pictures; their text is read with the game's text). A host
+    // that offers one source per add-on ("aoc<N>:") reaches every installed add-on; "aoc:" (Eden Duo and
+    // Peanuts Native today) is one add-on only, the installed one with the lowest index. An unknown prefix
+    // reads as missing, so probing costs nothing on a host without it.
+    for (int k = 1; k <= kMaxAoc; ++k) {
+        char pre[16] = "aoc";
+        size_t n = 3;
+        if (k >= 10) pre[n++] = char('0' + k / 10);
+        pre[n++] = char('0' + k % 10);
+        pre[n++] = ':'; pre[n] = 0;
+        const char* const prefixes[] = {pre, "aoc:"};
+        for (const char* pf : prefixes) {
+            char path[48];
+            AocPath(path, sizeof(path), pf, k, ".nx64.mvgl");
+            if (!path[0] || ReadAt(host, path, 0, nullptr, 0) <= 0x20) continue;
+            if (IndexArchive(m, host, path) == 1) memcpy(m->aoc[k], pf, StrLen(pf) + 1);
+            break;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- LZ4 block
@@ -644,7 +696,7 @@ void ScanArchive(Text* t, const EdenDsmodHostApi* host, const char* path, bool t
     free(tree); free(names); free(data);
 }
 
-void LoadGameText(Text* t, const EdenDsmodHostApi* host) {
+void LoadGameText(Text* t, const EdenDsmodHostApi* host, const Module* m) {
     static const char* const kNames[] = {"app_text01.nx64.mvgl", "app_text00.nx64.mvgl", "app_text02.nx64.mvgl",
                                          "app_text03.nx64.mvgl", "app_text04.nx64.mvgl", "app_text05.nx64.mvgl",
                                          "app_text06.nx64.mvgl", "app_text07.nx64.mvgl", "app_text08.nx64.mvgl",
@@ -657,6 +709,13 @@ void LoadGameText(Text* t, const EdenDsmodHostApi* host) {
             memcpy(path, pre, a); memcpy(path + a, nm, b + 1);
             if (ReadAt(host, path, 0, nullptr, 0) > 0x20) { ScanArchive(t, host, path, nm[4] == '0'); break; }
         }
+    }
+    // The add-ons read for pictures also bring their own English text (DLC Digimon names, profiles).
+    for (int k = 1; m && k <= kMaxAoc && t->found < t->nrefs; ++k) {
+        if (!m->aoc[k][0]) continue;
+        char path[48];
+        AocPath(path, sizeof(path), m->aoc[k], k, "_text01.nx64.mvgl");
+        if (path[0] && ReadAt(host, path, 0, nullptr, 0) > 0x20) ScanArchive(t, host, path, true);
     }
     // Fill the templates. One whose game text was not found stays unpublished (blank).
     for (size_t i = 0; i < t->ntpl; ++i) {
@@ -1040,7 +1099,7 @@ void* Create(const EdenDsmodHostApi* host, const char* config) {
     m->host = host;
     BuildIndex(m, host);
     m->text = LoadConfig(config);
-    if (m->text && m->text->hashes && m->text->tpl && m->text->shown) LoadGameText(m->text, host);
+    if (m->text && m->text->hashes && m->text->tpl && m->text->shown) LoadGameText(m->text, host, m);
     m->data = LoadGameData(host, config);
     return m;
 }
@@ -1062,6 +1121,16 @@ void Sample(void* inst, const EdenDsmodHostApi* host) {
     host->publish_i64(host->userdata, "dsts.module", 1);
     host->publish_i64(host->userdata, "dsts.archive", m->status);
     host->publish_i64(host->userdata, "dsts.pictures", m->count);
+    // dsts.aoc<N> = 1: add-on N's own files were read (its DLC Digimon have their pictures and names)
+    int naoc = 0;
+    for (int k = 1; k <= kMaxAoc; ++k) {
+        if (!m->aoc[k][0]) continue;
+        char nm[16] = "dsts.aoc";
+        PutInt(nm + 8, k);
+        host->publish_i64(host->userdata, nm, 1);
+        ++naoc;
+    }
+    host->publish_i64(host->userdata, "dsts.aoc", naoc);
     if (m->text) PublishText(m->text, host);
     if (m->data) PublishGameData(m->data, m->text, host);
 }
@@ -1121,7 +1190,8 @@ EdenDsmodBool LoadImage(void* inst, const EdenDsmodHostApi* host, const char* ke
     u8* raw = (u8*)malloc(e->comp ? e->comp : 1);
     if (!raw) return EDEN_DSMOD_FALSE;
     EdenDsmodBool ok = EDEN_DSMOD_FALSE;
-    if (ReadAt(host, m->path, m->data_start + e->offset, raw, e->comp) == e->comp) {
+    const Archive& arc = m->arcs[e->arc < m->narc ? e->arc : 0];
+    if (ReadAt(host, arc.path, arc.data_start + e->offset, raw, e->comp) == e->comp) {
         u8* file = raw;
         u8* unpacked = nullptr;
         if (e->comp != e->full) {

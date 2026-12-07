@@ -140,7 +140,8 @@ std::vector<uint8_t> Archive(const std::vector<std::pair<std::string, std::vecto
     for (uint32_t i = 1; i < fc; ++i) {
         const auto& [nm, data] = members[i - 1];
         memcpy(&tree[i * 16 + 4], &i, 4);
-        std::string e = "mbe " + nm;
+        // pictures ("images\\...") are "img" members, everything else an EXPA table ("mbe")
+        std::string e = (nm.rfind("images\\", 0) == 0 ? "img " : "mbe ") + nm;
         memcpy(&names[i * 0x80], e.data(), e.size());
         uint64_t off = blob.size();
         uint32_t n = uint32_t(data.size());
@@ -169,6 +170,31 @@ std::vector<Cell> Row(size_t n, std::map<size_t, Cell> set) {
     std::vector<Cell> r(n, I(0));
     for (auto& [c, v] : set) r[c] = v;
     return r;
+}
+
+// A w x h picture as the game stores one: DDS with a DX10 header, BC1 (format 71), one colour.
+std::vector<uint8_t> Dds(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> b(148, 0);
+    memcpy(&b[0], "DDS ", 4);
+    memcpy(&b[12], &h, 4); memcpy(&b[16], &w, 4);
+    memcpy(&b[84], "DX10", 4);
+    uint32_t fmt = 71; memcpy(&b[128], &fmt, 4);
+    for (uint32_t k = 0; k < (w + 3) / 4 * ((h + 3) / 4); ++k)
+        b.insert(b.end(), {0x1f, 0xf8, 0x1f, 0xf8, 0, 0, 0, 0});
+    return b;
+}
+
+// A text sheet keyed by string ids (char_name, digimon_profile, ...).
+Table Named(std::vector<std::pair<const char*, const char*>> rows) {
+    Table t{"Sheet1", {7, 7}, {}};
+    for (auto& [k, v] : rows) t.rows.push_back({S(k), S(v)});
+    return t;
+}
+
+uint64_t Fnv(const std::string& s) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001b3ull;
+    return h;
 }
 
 // ---------------------------------------------------------------- the synthetic self-test
@@ -285,6 +311,115 @@ int SelfTest() {
     return 0;
 }
 
+// ---------------------------------------------------------------- DLC Digimon (add-on archives)
+struct Got { uint32_t w = 0, h = 0; };
+void GotSink(void* r, uint32_t w, uint32_t h, const uint8_t*, size_t) { ((Got*)r)->w = w; ((Got*)r)->h = h; }
+
+bool Picture(const EdenDsmodModuleExtensions* ext, void* inst, EdenDsmodHostApi* host, const char* key) {
+    Got g;
+    return ext->load_image(inst, host, key, &g, GotSink) == EDEN_DSMOD_TRUE && g.w == 8 && g.h == 8;
+}
+
+int DlcTest() {
+    const EdenDsmodModuleApi* api = eden_dsmod_get_module(EDEN_DSMOD_MODULE_ABI_VERSION, EDEN_DSMOD_MODULE_ABI_HASH);
+    const EdenDsmodModuleExtensions* ext = eden_dsmod_get_extensions(EDEN_DSMOD_EXT_VERSION, EDEN_DSMOD_EXT_HASH);
+    assert(api && ext);
+    EdenDsmodHostApi host = MakeHost();
+    // the dex page's names: a pack 1 Digimon, a pack 2 Digimon, Parallelmon (in every Episode Pack's text)
+    // and a base game Digimon; the references are hashes, as the package ships them
+    char config[1024];
+    snprintf(config, sizeof(config),
+             R"({"dsts_text":{"refs":["%016llx","%016llx","%016llx","%016llx"],)"
+             R"("tpl":["\u00010\u0002","\u00011\u0002","\u00012\u0002","\u00013\u0002"],"pages":{"dx":[0,1,2,3]}}})",
+             (unsigned long long)Fnv("BlitzGreymon"), (unsigned long long)Fnv("BanchoMamemon"),
+             (unsigned long long)Fnv("Parallelmon"), (unsigned long long)Fnv("Agumon"));
+
+    // The game: 3000 other pictures (the index grows past its first size) and Parallelmon's own (1449).
+    auto base = [] {
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> imgs;
+        for (int k = 0; k < 3000; ++k) imgs.push_back({"images\\ui_test_" + std::to_string(k), Dds(4, 4)});
+        imgs.push_back({"images\\ui_chara_icon_1449", Dds(8, 8)});
+        g_mem["app_0.nx64.mvgl"] = Archive(imgs);
+        g_mem["app_text01.nx64.mvgl"] = Archive({
+            {"text\\char_name", Expa({Named({{"char_AGUMON", "Agumon"}})})}});
+    };
+    auto pack = [](const std::string& prefix, int k, const char* icon, std::vector<std::pair<const char*, const char*>> names) {
+        char nn[8]; snprintf(nn, sizeof(nn), "%02d", k);
+        g_mem[prefix + "addcont_" + nn + ".nx64.mvgl"] = Archive({{std::string("images\\") + icon, Dds(8, 8)}});
+        g_mem[prefix + "addcont_" + nn + "_text01.nx64.mvgl"] = Archive({
+            {std::string("text\\char_name_dlc") + nn, Expa({Named(names)})}});
+    };
+    const std::vector<std::pair<const char*, const char*>> p1 = {
+        {"char_BLITZGREYMON", "BlitzGreymon"}, {"char_PARALLELMON", "Parallelmon"}};
+    const std::vector<std::pair<const char*, const char*>> p2 = {
+        {"char_BANCHOMAMEMON", "BanchoMamemon"}, {"char_PARALLELMON", "Parallelmon"}};
+
+    // 1. No add-on content: base pictures and text only; no dsts.aoc<N>, DLC names stay unpublished.
+    g_mem.clear(); base();
+    void* inst = api->create(&host, config);
+    assert(inst);
+    Sample(api, inst, &host, "dx");
+    CHECK_EQ(N("dsts.archive"), int64_t(1));
+    CHECK_EQ(N("dsts.pictures"), int64_t(3001));
+    CHECK_EQ(N("dsts.aoc"), int64_t(0));
+    CHECK_EQ(N("dsts.aoc1"), int64_t(-999));
+    CHECK_EQ(T("s3"), std::string("Agumon"));
+    CHECK_EQ(T("s0"), std::string("<none>"));
+    CHECK_EQ(T("s2"), std::string("<none>"));
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:round_ui_chara_icon_1449"), true);
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1689"), false);
+    api->destroy(inst);
+
+    // 2. Today's hosts: "aoc:" is one add-on, the lowest installed (Episode Pack 1 here).
+    g_mem.clear(); base(); pack("aoc:", 1, "ui_chara_icon_1689", p1);
+    inst = api->create(&host, config);
+    assert(inst);
+    Sample(api, inst, &host, "dx");
+    CHECK_EQ(N("dsts.aoc"), int64_t(1));
+    CHECK_EQ(N("dsts.aoc1"), int64_t(1));
+    CHECK_EQ(N("dsts.aoc2"), int64_t(-999));
+    CHECK_EQ(N("dsts.pictures"), int64_t(3002));
+    CHECK_EQ(T("s0"), std::string("BlitzGreymon"));
+    CHECK_EQ(T("s1"), std::string("<none>"));
+    CHECK_EQ(T("s2"), std::string("Parallelmon"));
+    CHECK_EQ(T("s3"), std::string("Agumon"));
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1689"), true);
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:round_ui_chara_icon_1689"), true);
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1488"), false);
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1449"), true);
+    api->destroy(inst);
+
+    // 3. Only Episode Pack 2 installed: "aoc:" is that one; it is found under its own index.
+    g_mem.clear(); base(); pack("aoc:", 2, "ui_chara_icon_1488", p2);
+    inst = api->create(&host, config);
+    Sample(api, inst, &host, "dx");
+    CHECK_EQ(N("dsts.aoc1"), int64_t(-999));
+    CHECK_EQ(N("dsts.aoc2"), int64_t(1));
+    CHECK_EQ(T("s0"), std::string("<none>"));
+    CHECK_EQ(T("s1"), std::string("BanchoMamemon"));
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1488"), true);
+    api->destroy(inst);
+
+    // 4. A host with one source per add-on ("aoc<N>:"): every installed pack is read.
+    g_mem.clear(); base(); pack("aoc1:", 1, "ui_chara_icon_1689", p1); pack("aoc2:", 2, "ui_chara_icon_1488", p2);
+    pack("aoc:", 1, "ui_chara_icon_1689", p1);   // the old single source too: read once, through aoc1:
+    inst = api->create(&host, config);
+    Sample(api, inst, &host, "dx");
+    CHECK_EQ(N("dsts.aoc"), int64_t(2));
+    CHECK_EQ(N("dsts.aoc1"), int64_t(1));
+    CHECK_EQ(N("dsts.aoc2"), int64_t(1));
+    CHECK_EQ(N("dsts.pictures"), int64_t(3003));
+    CHECK_EQ(T("s0"), std::string("BlitzGreymon"));
+    CHECK_EQ(T("s1"), std::string("BanchoMamemon"));
+    CHECK_EQ(T("s2"), std::string("Parallelmon"));
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1689"), true);
+    CHECK_EQ(Picture(ext, inst, &host, "module:dsts:ui_chara_icon_1488"), true);
+    api->destroy(inst);
+    g_mem.clear();
+    printf("dsmod-dsts DLC test passed\n");
+    return 0;
+}
+
 void Sink(void* r, uint32_t w, uint32_t h, const uint8_t* px, size_t n) {
     fwrite(&w, 4, 1, (FILE*)r); fwrite(&h, 4, 1, (FILE*)r); fwrite(px, 1, n, (FILE*)r);
 }
@@ -344,5 +479,5 @@ int Harness(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return argc > 1 ? Harness(argc, argv) : SelfTest();
+    return argc > 1 ? Harness(argc, argv) : (SelfTest() || DlcTest());
 }

@@ -30,6 +30,7 @@ if PUBLIC:
     PICSRC = {n: None for n in G2S}
 HASPIC = set(PICSRC)
 import guidedata
+import public_text
 _GDATA = guidedata.load()   # the guide's data (see guidedata.py: no game text in the repository)
 GI = _GDATA["gameindex"]     # identifiers only: item groups and the map/field ids of each area
 DEXGROUPS, ATTR, ROWS = (_GDATA["dexdata"][k] for k in ("DEXGROUPS", "ATTR", "ROWS"))
@@ -50,6 +51,16 @@ FIND_TYPES = [a for a in ("V", "D", "R", "F", "X", "U", "N") if any(ROWS[n][2] =
 for _a in FIND_TYPES:
     DEXGROUPS.append((f"{ATTR[_a]} Digimon", [ROWS[n] for n in _ALLDEX if ROWS[n][2] == _a]))
 LOC = _GDATA["dexloc"]["LOC"]
+# DLC Digimon (identifiers only): dex number -> the add-ons (DLC index, 010062E01FE0D000 + index) whose own
+# files hold the Digimon's name and picture. The module reads those files when the host can open them (aoc:)
+# and publishes dsts.aoc<index> = 1. 453 (Parallelmon) has its picture in the update and its name in each
+# Episode Pack; 468-475 have their names in the base game's text and only their pictures in add-on 17.
+DLC = {**{n: (1,) for n in (452, 454, 455, 456, 457)}, 453: (1, 2, 3),
+       **{n: (2,) for n in range(458, 463)}, **{n: (3,) for n in range(463, 468)},
+       **{n: (17,) for n in range(468, 476)}}
+DLC_TEXT = {n for n in DLC if n < 468}   # names (and some types) only in the packs' own text
+DLC_PACKS = sorted({p for ps in DLC.values() for p in ps})
+public_text.DLC_ALLOW |= {ROWS[n][k] for n in DLC_TEXT if n in ROWS for k in (1, 3)}
 MAIN, SIDE, TIP_PARTS, ATTR_CHART, ELEMENTS, SIDE_REMAINING = (_GDATA["questdata"][k] for k in (
     "MAIN", "SIDE", "TIP_PARTS", "ATTR_CHART", "ELEMENTS", "SIDE_REMAINING"))
 
@@ -130,6 +141,9 @@ for _n, _t in LOC.items():
             for _p in re.split(r", | or ", _seg):
                 _p = _p.strip()
                 _k = _byname.get(_p.lower()) or _byname.get(re.sub(r" \(.*\)$", "", _p).lower())
+                # A base Digimon's page never names a DLC-only Digimon: without that pack its name is blank.
+                if _k and _n in DLC_TEXT and _k not in DLC_TEXT:
+                    continue
                 if _k and ROWS[_n][1] not in INTO.setdefault(_k, []):
                     INTO[_k].append(ROWS[_n][1])
 
@@ -964,6 +978,36 @@ DGROW = 132   # dex list row pitch
 CI_MAX = [0]  # constants ci.0 .. ci.<max> (a repeat row's own index, for table lookups)
 
 
+def dlc_missing(num):
+    """Gate open while none of the add-ons holding DLC Digimon num's files could be read (dsts.aoc<p> != 1)."""
+    gates = []
+    for p in DLC[num]:
+        g = f"dlcmiss.{p}"
+        if not any(x["name"] == g for x in DERIVED):
+            derive({"name": g, "cmp": "ne", "a": f"dsts.aoc{p}", "b": 1})
+        gates.append(g)
+    if len(gates) == 1:
+        return gates[0]
+    g = "dlcmiss." + "_".join(str(p) for p in DLC[num])
+    if not any(x["name"] == g for x in DERIVED):
+        derive({"name": g, "all_nonzero": gates})
+    return g
+
+
+def dlc_pack_name(p):
+    """The add-on's name from the game's own text (common_message dlc_name_<NN>), or our own fallback."""
+    if p not in _PACKNAMES:
+        t = json.load(open(guidedata.text_json(), encoding="utf8"))
+        for _id, s in t.get("text/common_message:Sheet1", []):
+            m = re.fullmatch(r"dlc_name_(\d+)", _id or "")
+            if m and isinstance(s, str):
+                _PACKNAMES[int(m.group(1))] = " ".join(s.split())
+    return _PACKNAMES.get(p) or f"DLC {p}"
+
+
+_PACKNAMES = {}
+
+
 def dex_group(k):
     """One scrolling list per rarity. Real repeat templates (one per row element, {i} = row), so the
     runtime only builds the rows in view: portraits load as they scroll in."""
@@ -988,6 +1032,10 @@ def dex_group(k):
         infos[i] = f"#{num:03d}   {ATTR[a]}   {typ}" if k < NRANK else f"#{num:03d}   {ATTR[a]}   {_RANKOF.get(num, '')}"
         if num in HASPIC and (PUBLIC or k < NRANK):
             DGPIC[(k, i)] = num
+        if num in DLC:
+            derive({"name": f"dgd{k}.{i}", "terms": [["@flag:tc.a", 0]], "add": 1})
+            if num in DLC_TEXT:
+                derive({"name": f"dgm{k}.{i}", "terms": [[dlc_missing(num), 1]]})
     table(f"dgn{k}", n, names)
     table(f"dgi{k}", n, infos)
     y = 192
@@ -1011,6 +1059,12 @@ def dex_group(k):
                  "color": INK}))
     w.append(rw({"type": "value", "rect": [212, y + 76, 0, 0], "bind": "ci.{i}", "table": f"dgi{k}",
                  "text_scale": T_SMALL, "color": MUTE}))
+    if any(r[0] in DLC for r in rows):
+        # DLC rows: a tag, and our own placeholder where the name stays blank without the pack's files
+        w.append(rw(rect([800, y + 44, 96, 40], ACC, f"dgd{k}.{{i}}")))
+        w.append(rw(label(848, y + 54, "DLC", T_SMALL, DARK, gate=f"dgd{k}.{{i}}", align="center")))
+        if any(r[0] in DLC_TEXT for r in rows):
+            w.append(rw(label(166, y + 14, "DLC Digimon", 5, MUTE, gate=f"dgm{k}.{{i}}")))
     w.append(rw(rect([916, y + 44, 192, 40], WARN, f"dgr{k}.{{i}}")))
     w.append(rw(label(930, y + 54, "RECORDED", T_SMALL, DARK, gate=f"dgr{k}.{{i}}")))
     w.extend(rw(b_) for b_ in box("x", 1130, y + 30, 64, None, f"dgr{k}.{{i}}"))
@@ -1082,6 +1136,15 @@ def dex_detail():
     w.append(tval(40, 330, "dx.num", table("dxstrong", DXN, {n: f"Strong vs {m[0]}" for n, m in adv.items() if m}), 5, ACC))
     w.append(tval(40, 400, "dx.num", table("dxweak", DXN, {n: f"Weak to {m[1]}" for n, m in adv.items() if m}), 5, WARN))
     w.append(tval(40, 330, "dx.num", table("dxnoadv", DXN, {n: "No attribute advantage" for n, m in adv.items() if not m}), 4, MUTE))
+    # DLC Digimon: which add-on brings it, and a note when the companion cannot read that add-on's files
+    packs = {n: (dlc_pack_name(DLC[n][0]) if len(DLC[n]) == 1 else "pack " + ", ".join(map(str, DLC[n][:-1])) + " or " + str(DLC[n][-1]))
+             for n in nums if n in DLC}
+    w += ttext(40, 456, "dx.num", "dxdlc", DXN, {n: f"DLC: {p}" for n, p in packs.items()}, 1160, 3, ACC, 1, 30)
+    for n in packs:
+        derive({"name": f"dxmiss{n}", "all_nonzero": [f"dxs{n}", dlc_missing(n)]})
+    derive({"name": "dx.dlcmiss", "any_nonzero": [f"dxmiss{n}" for n in packs]})
+    w.append(label(40, 486, "Not found in the game files the companion can read, so its picture (and name) "
+                            "may be missing.", 2, MUTE, gate="dx.dlcmiss"))
     w.append(label(40, 520, "HOW TO GET", T_SMALL, MUTE))
     w += ttext(40, 552, "dx.num", "dxloc", DXN, {n: LOC[n] for n in nums}, 1160, 4, INK, 3, 38)
     w.append(label(40, 676, "WILD IN", T_SMALL, MUTE))

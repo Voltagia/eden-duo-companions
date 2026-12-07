@@ -25,15 +25,17 @@ never the text itself.
 The build needs Python 3 with Pillow and NumPy, plus your own copy of the game for its text.
 
 ```sh
-# 1. The game's English text tables, from your own game (the romfs file app_text01.nx64.mvgl)
-python3 dump_text.py <romfs>/app_text01.nx64.mvgl -o text122.json
+# 1. The game's English text tables, from your own game (the romfs file app_text01.nx64.mvgl), then the
+#    English text of add-ons 1, 2 and 3 (their romfs file addcont_NN_text01.nx64.mvgl) for the DLC rows
+python3 dump_text.py <romfs>/app_text01.nx64.mvgl <aoc1>/addcont_01_text01.nx64.mvgl   <aoc2>/addcont_02_text01.nx64.mvgl <aoc3>/addcont_03_text01.nx64.mvgl -o text122.json
 
 # 2. The package folder (this is packages/TimeStrangerFieldGuide)
 DSTS_TEXT_JSON=text122.json python3 build_dsts_package.py 010062E01FE0C000 \
   --package-dir ../../packages/TimeStrangerFieldGuide
 ```
 
-The text dump is needed at build time only. The build fills the tokens in to lay the pages out, then
+The build needs all four text archives: the DLC rows' names are in the add-ons' text only. The text
+dump is needed at build time only. The build fills the tokens in to lay the pages out, then
 takes the game text out of the package again. With the same text dump, the output is byte-for-byte
 the same every time.
 
@@ -45,6 +47,27 @@ release script packs it into the archive (`tools/build_release.sh`, `GAMES=dsts`
 DSTS_TEXT_JSON=text122.json DSTS_MODULE_SO=<android .so> DSTS_MODULE_SO_LINUX=<linux .so> \
   python3 build_dsts_package.py 010062E01FE0C000
 ```
+
+## DLC Digimon
+
+Dex 452-467 are the Digimon of the three Additional Digimon & Episode Packs (add-ons 1, 2 and 3), and
+468-475 those of add-on 17. Their rows are always listed, with a "DLC" tag. Their names and pictures are
+in the add-ons' own files, which the module reads from the player's add-on content at run time:
+
+- `addcont_NN.nx64.mvgl`: the pictures (`images/ui_chara_icon_<1000 + id>`);
+- `addcont_NN_text01.nx64.mvgl`: the names and profiles (`text/char_name_dlcNN`,
+  `text/digimon_profile_dlcNN`). Add-on 17's Digimon are named in the base game's text.
+
+The module first tries one source per add-on, `aoc<N>:` (N = 1..20), then `aoc:`. It publishes
+`dsts.aoc<N>` = 1 for each add-on it read and `dsts.aoc` = how many. A DLC row whose add-on was not
+read shows "DLC Digimon" in place of the name, and its page says the companion could not find it.
+
+Current hosts (Eden Duo, Peanuts Native) open only one add-on through `aoc:`, the installed one with
+the lowest id. So with several packs installed only the first is read until a host offers `aoc<N>:`.
+
+The dex numbers and game ids are in `guide2status.json`; which add-on holds which row is `DLC` in
+`build_dsts_package.py`. The packs' text is used only for the DLC rows: `public_text.DLC_ALLOW` keeps
+every other page from referencing a string that only a pack has.
 
 ## Tests
 

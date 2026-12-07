@@ -8,6 +8,10 @@ them, side quests, the Digimon dex, the type chart, tips, items and an area guid
 names, descriptions, prices, chests, wild Digimon and rewards are read from your own game files at run time; the
 package ships no game pictures, text or data.
 
+The dex also lists the DLC Digimon (452-475), tagged "DLC". Their names and pictures come from your own
+add-on content; a pack the companion cannot read shows "DLC Digimon" in place of the name. Current hosts
+let it read only the installed add-on with the lowest id.
+
 On any other game version every page says "Needs game version 1.2.2".
 
 Features and screenshots: see the Digimon Story Time Stranger section of the repository README.

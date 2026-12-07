@@ -70,17 +70,32 @@ def coined(w):
     return w.endswith("mon") or "digi" in w or any(c.isdigit() for c in w)
 
 
-def dictionary(text_json):
+# Strings of the Episode Packs' own text sheets (char_name_dlc01, ...) that the package may reference: the
+# DLC dex rows' names and types (set by build_dsts_package.py). Any other pack string stays our own text,
+# so a page never depends on an add-on the player may not have.
+DLC_ALLOW = set()
+
+
+def dictionary(text_json, dlc="allow"):
+    """Cleaned game strings by lower-case key. dlc: "allow" keeps only DLC_ALLOW from the packs' sheets,
+    "all" keeps every one (to fill the guide's tokens), "none" keeps none."""
     t = json.load(open(text_json, encoding="utf8"))
     d = {}
     for sheet in sorted(t):   # sorted: the same game string wins whatever order the dump has
         rows = t[sheet]
-        base = sheet.split("/")[-1].split(":")[0]
+        name = sheet.split("/")[-1].split(":")[0]
+        # A pack's sheets (char_name_dlc01, belong_dlc03, ...) are read like the base game's of that name.
+        base = re.sub(r"_dlc\d+$", "", name)
+        pack = base != name
+        if pack and dlc == "none":
+            continue
         for r in rows:
             if len(r) < 2 or not isinstance(r[1], str):
                 continue
             c = clean(r[1])
             if not c:
+                continue
+            if pack and dlc == "allow" and c not in DLC_ALLOW:
                 continue
             k = c.lower()
             if base in TERM_SHEETS:
